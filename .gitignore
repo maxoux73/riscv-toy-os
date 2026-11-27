@@ -1,0 +1,8 @@
+# Generated build artifacts
+/build/
+*.o
+*.elf
+
+# Local system and accidental terminal-capture files
+.DS_Store
+/S
