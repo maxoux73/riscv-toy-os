@@ -34,3 +34,7 @@ make run
 ```
 
 When using QEMU in `-nographic` mode, press `Ctrl-A`, then `X`, to stop it.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
