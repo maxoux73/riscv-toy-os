@@ -1,3 +1,5 @@
+#include "page.h"
+
 void uart_putc(const char c);
 void uart_put(const char *s);
 void uart_puthex(const unsigned long value);
@@ -125,7 +127,6 @@ void uart_puthex(const unsigned long value)
 void kernel_main(unsigned long hart_id, const void *device_tree)
 {
 	(void)hart_id;
-	(void)device_tree;
 
 	long ret = 0;
 
@@ -134,6 +135,29 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 	__asm__ volatile ("ebreak");
 
 	uart_put("returned from ebreak\n");
+
+	page_allocator_init(device_tree);
+	unsigned long page = 0;
+
+	for (unsigned long i = 1; i <= 3; i++)
+	{
+
+		page = (unsigned long)page_alloc();
+		if (page)
+		{
+			uart_put("page ");
+			uart_puthex(i);
+			uart_putc(' ');
+			uart_puthex(page);
+			uart_putc('\n');
+		}
+		else
+		{
+			uart_put("ENOMEM page ");
+			uart_puthex(i);
+			uart_putc('\n');
+		}
+	}
 
 	unsigned long deadline = timer_now() + 10000000UL;
 	ret = timer_set(deadline);
