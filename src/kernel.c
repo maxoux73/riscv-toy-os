@@ -18,6 +18,60 @@ typedef struct trap_frame {
 _Static_assert(sizeof(struct trap_frame) == 288,
                "unexpected trap-frame size");
 
+#define PAGE_ALLOCATOR_SELF_TEST 0
+
+#if PAGE_ALLOCATOR_SELF_TEST
+static void test_exhaust_all_physical_pages(void)
+{
+	unsigned long page = 0;
+	unsigned long last_page = 0;
+
+	unsigned long successful_allocations = 0;
+	while (1)
+	{
+		page = (unsigned long) page_alloc();
+
+		if (page)
+		{
+			last_page = page;
+			successful_allocations++;
+		}
+		else
+		{
+			break;
+		}
+	}
+	uart_put("last allocated physical pages address ");
+	uart_puthex(last_page);
+	uart_putc('\n');
+	uart_put("total number of allocated physical pages ");
+	uart_puthex(successful_allocations);
+	uart_putc('\n');
+
+	//check next allocations are still null
+	page = (unsigned long) page_alloc();
+	if (page)
+	{
+		uart_put("error: physical page allocation succeeded after ENOMEM reached\n");
+	}
+	else
+	{
+		uart_put("success: physical page allocation failed after ENOMEM reached\n");
+	}
+	page = (unsigned long) page_alloc();
+        if (page)
+        {
+                uart_put("error: physical page allocation succeeded after ENOMEM reached\n");
+        }
+        else
+        {
+                uart_put("success: physical page allocation failed after ENOMEM reached\n");
+        }
+
+	while (1);
+}
+#endif
+
 void trap_handler(trap_frame_t *trap_frame)
 {
         uart_put("cause = ");
@@ -137,28 +191,10 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 	uart_put("returned from ebreak\n");
 
 	page_allocator_init(device_tree);
-	unsigned long page = 0;
 
-	for (unsigned long i = 1; i <= 3; i++)
-	{
-
-		page = (unsigned long)page_alloc();
-		if (page)
-		{
-			uart_put("page ");
-			uart_puthex(i);
-			uart_putc(' ');
-			uart_puthex(page);
-			uart_putc('\n');
-		}
-		else
-		{
-			uart_put("ENOMEM page ");
-			uart_puthex(i);
-			uart_putc('\n');
-		}
-	}
-
+#if PAGE_ALLOCATOR_SELF_TEST
+	test_exhaust_all_physical_pages();
+#endif
 	unsigned long deadline = timer_now() + 10000000UL;
 	ret = timer_set(deadline);
 	if (ret != 0)
