@@ -1,11 +1,8 @@
-#include <stdint.h>
 #include "page.h"
 
 extern char __kernel_end[];
 static uintptr_t allocator_end;
 static uintptr_t next_free_page;
-
-#define PAGE_SIZE 0x1000UL
 
 void page_allocator_init(const void *limit)
 {
@@ -23,6 +20,16 @@ static unsigned char page_is_available(void)
 	return 0;
 }
 
+static void clear_page(unsigned long page)
+{
+	uint64_t *entry = (uint64_t *)page;
+
+	for (unsigned long l = 0; l < PAGE_SIZE/sizeof(*entry); l++)
+	{
+		*(entry++) = 0;
+	}
+}
+
 void *page_alloc(void)
 {
 	uintptr_t page = 0;
@@ -32,6 +39,7 @@ void *page_alloc(void)
 	{
 		page = next_free_page;
 		next_free_page += PAGE_SIZE; // next page is already 4k aligned
+		clear_page(page);
 	}
 
 	return (void*)page;
