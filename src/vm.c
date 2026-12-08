@@ -30,6 +30,8 @@ static uintptr_t pte_to_pa(pte_t entry)
 	return pa << PAGE_OFFSET_BITS;
 }
 
+static pte_t *get_pte_from_va(pte_t *root, uintptr_t virtual_address);
+
 void map_error_printf(int err)
 {
 	switch(err)
@@ -202,3 +204,77 @@ int map_kernel_runtime(pte_t *root, uintptr_t allocation_limit)
 
 	return ret;
 }
+
+static pte_t *get_pte_from_va(pte_t *root, uintptr_t virtual_address)
+{
+	if (!root)
+	{
+		return NULL;
+	}
+	
+	if (!GET_BIT(virtual_address, 38UL) && (virtual_address >> 39UL))
+	{
+		return NULL;	
+	}
+
+	if (GET_BIT(virtual_address, 38UL) && ((virtual_address >> 39UL) != ((1UL << 25) - 1)))
+	{
+		return NULL;
+	}
+
+	pte_t *entry = NULL;
+
+	for (uint8_t lvl = PT_LVL_2; lvl >= PT_LVL_1; lvl--)
+	{
+		entry = &root[vpn_index(virtual_address, lvl)];
+		pte_t mask = PTE_R | PTE_W | PTE_X;
+
+		if (((*entry & PTE_V)) == 0 || (*entry & mask))
+		{
+			return NULL;
+		}
+		
+		root = (pte_t *)(pte_to_pa(*entry));
+		entry = &root[vpn_index(virtual_address, lvl - 1)];
+	}
+
+	int flags = *entry & 0x1ff;
+	if (((*entry & PTE_V) == 0) || ((flags & PTE_W) && !(flags & PTE_R)) || (!(flags & PTE_R) && !(flags & PTE_X)))
+	{
+		return NULL;
+	}
+
+	return entry;
+}
+
+int vm_protect_page(pte_t *root, uintptr_t virtual_address, int permissions)
+{
+	uint64_t permission_mask = PTE_R | PTE_W | PTE_X;
+
+	if ((permissions & ~(permission_mask)) != 0)
+	{
+		return VM_ERR_INVALID_FLAGS;
+	}
+
+	if ((permissions & PTE_W) && !(permissions & PTE_R))
+	{
+		return VM_ERR_INVALID_FLAGS;
+	}
+
+	if (!(permissions & PTE_R) && !(permissions & PTE_X))
+	{
+		return VM_ERR_INVALID_FLAGS;
+	}
+
+	pte_t *entry = get_pte_from_va(root, virtual_address);
+
+	if (!entry)
+	{
+		return VM_ERR_INVALID_ADDRESS;	
+	}
+
+	*entry = (*entry & ~permission_mask) | permissions;
+	vm_flush_tlb();
+	return 0;
+}
+

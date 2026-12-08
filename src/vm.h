@@ -54,4 +54,8 @@ int map_kernel_image(pte_t *root);
 int map_kernel_runtime(pte_t *root, uintptr_t allocation_limit);
 
 uint64_t vm_enable(uint64_t satp_value);
+
+int vm_protect_page(pte_t *root, uintptr_t virtual_address, int permissions);
+
+void vm_flush_tlb(void);
 #endif /* VM_H */

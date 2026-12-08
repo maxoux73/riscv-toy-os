@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "page.h"
 #include "vm.h"
 
@@ -18,6 +19,9 @@ typedef struct trap_frame {
 
 _Static_assert(sizeof(struct trap_frame) == 288,
                "unexpected trap-frame size");
+
+static volatile int flag = 0;
+static pte_t *root = NULL;
 
 #if VM_MAP_SELF_TEST
 static void test_map_range(void)
@@ -531,6 +535,19 @@ void trap_handler(trap_frame_t *trap_frame)
 				trap_frame->sepc += 4;
 			}
 		}
+		else if ((trap_frame->scause == 15) && (trap_frame->stval == 0x00400000) && flag)
+		{
+			flag = 0;
+			int ret = vm_protect_page(root, trap_frame->stval, PTE_R | PTE_W);
+
+			if (ret)
+			{
+				map_error_printf(ret);
+				while(1);
+			}
+
+			uart_put("page fault recovery succeded\n");
+		}
 		else
 		{
 			//not supported
@@ -566,8 +583,8 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 	test_map_page();
 	test_map_range();
 #endif
-
-	pte_t *root = (pte_t *)page_alloc();
+	
+	root = (pte_t *)page_alloc();
 
 	if (!root)
 	{
@@ -605,6 +622,22 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 	uart_puthex((unsigned long)root);
 	uart_putc('\n');
 
+	unsigned long page = (unsigned long)page_alloc();	
+
+	if (!page)
+	{
+		uart_put("error: page_alloc failed\n");
+		while(1);
+	}
+
+	ret = (long)map_page(root, 0x00400000, (uintptr_t)page, PTE_R | PTE_A | PTE_D);
+
+	if (ret)
+	{
+		map_error_printf(ret);
+		while(1);
+	}
+
 	uint64_t ret_satp = vm_enable(satp);
 
 	if (satp != ret_satp)
@@ -614,6 +647,57 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 	}
 
 	uart_put("Sv39 enabled\n");
+
+	volatile uint64_t *test_pa = (volatile uint64_t *)page;
+	volatile uint64_t *test_va = (volatile uint64_t *)0x00400000;
+	*test_pa = 42;
+	uart_put("read value from alias ");
+	uart_puthex((unsigned long)*test_va);
+	uart_putc('\n');
+	ret = (long)vm_protect_page(root, 0x00400128, PTE_R | PTE_W);
+	if (ret)
+	{
+		map_error_printf(ret);
+		while(1);
+	}
+	*test_va = 12345;
+	if (*test_pa == 12345)
+	{
+		uart_put("read value from identity-mapped pointer ");
+		uart_puthex((unsigned long)*test_pa);
+		uart_putc('\n');
+	}
+	else
+	{
+		uart_put("error: read value from identity-mapped pointer != 12345: ");
+		uart_puthex((unsigned long)*test_pa);
+		uart_putc('\n');
+		while(1);
+	}
+	ret = (long)vm_protect_page(root, 0x00400000, PTE_R);
+	if (ret)
+	{
+		map_error_printf(ret);
+		while(1);
+	}
+	uart_put("attempting to write on VA address without write permission\n");
+	flag = 1;
+	*test_va = 84756;
+	if (*test_pa == 84756 && flag == 0)
+	{
+		uart_put("read value from identity-mapped pointer ");
+		uart_puthex((unsigned long)*test_pa);
+		uart_putc('\n');
+	}
+	else
+	{
+		uart_put("error: read value from identity-mapped pointer != 84756: ");
+		uart_puthex((unsigned long)*test_pa);
+		uart_put(" or flag not clear: ");
+		uart_puthex(flag);
+		uart_putc('\n');
+		while(1);
+	}
 
 	unsigned long deadline = timer_now() + 10000000UL;
 	ret = timer_set(deadline);
