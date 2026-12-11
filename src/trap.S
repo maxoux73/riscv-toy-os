@@ -4,11 +4,18 @@
 .type trap_entry, @function
 
 trap_entry:
+	csrrw sp, sscratch, sp       # Swap sp and sscratch
+    	bnez  sp, .from_user_mode    # If sp != 0, sscratch held the kernel stack -> came from U-mode
+	
+	# If we reach here, sp == 0, which means sscratch was 0 -> we were already in S-mode
+    	csrrw sp, sscratch, sp      # Restore the kernel stack pointer that got swapped into sscratch + Reset sscratch back to 0
 	addi sp, sp, -288
 	sd zero, 0(sp)
 	sd t0, 40(sp)
 	addi t0, sp, 288
 	sd t0, 16(sp)
+
+.common_save:
 	sd ra, 8(sp)
 	sd gp, 24(sp)
 	sd tp, 32(sp)
@@ -48,11 +55,9 @@ trap_entry:
 	sd t0, 280(sp)
 	mv a0, sp
 	call trap_handler
+	mv sp, a0
 	ld t0, 256(sp)
 	csrw sepc, t0
-	ld t0, 264(sp)
-	csrw sstatus, t0
-	ld t0, 40(sp)
 	ld ra, 8(sp)
 	ld gp, 24(sp)
 	ld tp, 32(sp)
@@ -82,5 +87,43 @@ trap_entry:
 	ld t4, 232(sp)
 	ld t5, 240(sp)
 	ld t6, 248(sp)
+
+    	# Check bit 8 (SPP: 0 = User mode, 1 = Supervisor mode)
+	ld t0, 264(sp)
+    	csrw sstatus, t0
+    	andi t0, t0, 0x100           # Isolate bit 8 (1 << 8 = 256 = 0x100)
+    	bnez t0, .return_to_smode    # If bit 8 != 0, we came from S-mode
+
+	addi t0, sp, 288 # kernel stack top
+	csrw sscratch, t0
+	ld t0, 40(sp)
+	ld sp, 16(sp) # restore user thread sp
+	sret
+
+.return_to_smode:
+	ld t0, 40(sp)
 	addi sp, sp, 288
 	sret
+
+.from_user_mode:
+	addi sp, sp, -288
+	sd zero, 0(sp)
+	sd t0, 40(sp)
+	csrr t0, sscratch
+	sd t0, 16(sp)
+	csrw sscratch, zero # select smode
+	j .common_save
+
+
+
+
+
+
+
+
+
+
+
+
+
+

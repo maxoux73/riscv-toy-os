@@ -11,7 +11,7 @@ CFLAGS = -march=rv64imac_zicsr_zifencei \
 	 -Wall \
 	 -Wextra
 
-OBJS = build/boot.o build/kernel.o build/uart.o build/trap.o build/timer.o build/page.o build/vm.o build/paging.o
+OBJS = build/boot.o build/kernel.o build/uart.o build/trap.o build/timer.o build/page.o build/vm.o build/paging.o build/thread.o
 
 all: build/kernel.elf
 
@@ -34,6 +34,9 @@ build/timer.o: src/timer.S | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
 build/paging.o: src/paging.S | build
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/thread.o: src/thread.S | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
 build/uart.o: src/uart.c | build

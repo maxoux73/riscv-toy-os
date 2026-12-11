@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "page.h"
 #include "vm.h"
+#include "thread.h"
 
 void uart_putc(const char c);
 void uart_put(const char *s);
@@ -9,7 +10,7 @@ unsigned long timer_now(void);
 long timer_set(unsigned long deadline);
 void timer_enable(void);
 
-typedef struct trap_frame {
+typedef struct trap_frame_st {
 	unsigned long x[32];
 	unsigned long sepc;
 	unsigned long sstatus;
@@ -17,11 +18,18 @@ typedef struct trap_frame {
 	unsigned long stval;
 } trap_frame_t;
 
-_Static_assert(sizeof(struct trap_frame) == 288,
+_Static_assert(sizeof(struct trap_frame_st) == 288,
                "unexpected trap-frame size");
 
 static volatile int flag = 0;
 static pte_t *root = NULL;
+static context_t main_ctx = {0};
+static context_t worker_ctx = {0};
+static trap_frame_t *worker_trap_frame = NULL;
+static trap_frame_t *user_trap_frame = NULL;
+
+#define COOPERATIVE_DEMO 0
+#define USER_MODE_SELF_TEST 1
 
 #if VM_MAP_SELF_TEST
 static void test_map_range(void)
@@ -478,7 +486,44 @@ static void test_exhaust_all_physical_pages(void)
 }
 #endif
 
-void trap_handler(trap_frame_t *trap_frame)
+trap_frame_t *schedule_next(trap_frame_t *interrupted_frame)
+{
+	static trap_frame_t *main_saved_frame = NULL;
+	static int current_thread = 0; /* 0 is main 1 is worker */
+
+	uart_put("interrupted frame sstatus.SPP ");
+	uart_puthex(interrupted_frame->sstatus & (1UL << 8));
+	uart_putc('\n');
+	uart_put("interrupted frame sepc ");
+	uart_puthex(interrupted_frame->sepc);
+	uart_putc('\n');
+
+	if (!current_thread)
+	{
+		current_thread++;
+		main_saved_frame = interrupted_frame;
+#if USER_MODE_SELF_TEST
+		return user_trap_frame;
+#else
+		return worker_trap_frame;
+#endif /* USER_MODE_SELF_TEST */
+	}
+	else
+	{
+		uart_put("U-mode sp ");
+		uart_puthex(interrupted_frame->x[2]);
+		uart_putc('\n');
+		current_thread = 0;
+#if USER_MODE_SELF_TEST
+		user_trap_frame = interrupted_frame;
+#else 
+		worker_trap_frame = interrupted_frame;
+#endif /* USER_MODE_SELF_TEST */
+		return main_saved_frame;
+	}
+}
+
+trap_frame_t *trap_handler(trap_frame_t *trap_frame)
 {
         uart_put("cause = ");
         uart_puthex(trap_frame->scause);
@@ -510,6 +555,7 @@ void trap_handler(trap_frame_t *trap_frame)
 			uart_puthex(++tick);
 			uart_putc('\n');
         		uart_put("timer is armed\n");
+			trap_frame = schedule_next(trap_frame);
 		}
 		else
 		{
@@ -555,6 +601,24 @@ void trap_handler(trap_frame_t *trap_frame)
 			while (1);
 		}	
 	}
+
+	return trap_frame;
+}
+
+void worker(void)
+{
+	uart_put("worker started\n");
+
+#if COOPERATIVE_DEMO
+	do
+	{
+		context_switch(&worker_ctx, &main_ctx);
+		uart_put("worker resumed\n");
+	}
+	while (1);
+#else
+	while (1);
+#endif /* COOPERATIVE_DEMO */
 }
 
 void kernel_main(unsigned long hart_id, const void *device_tree)
@@ -699,6 +763,84 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 		while(1);
 	}
 
+	uintptr_t th_stack_bottom = (uintptr_t)page_alloc();
+
+	if (!th_stack_bottom)
+	{
+		uart_put("error: page_alloc failed\n");
+		while(1);
+	}
+
+	uintptr_t th_stack_top = th_stack_bottom + PAGE_SIZE;
+	worker_ctx = 
+	(context_t){
+		.ra = (uint64_t)&thread_trampoline,
+		.sp = (uint64_t)th_stack_top,
+		.s0 = (uint64_t)&worker
+	};
+
+	worker_trap_frame = (trap_frame_t *)(th_stack_top - sizeof(trap_frame_t)); 
+	worker_trap_frame->sepc = (unsigned long)&thread_trampoline;
+	worker_trap_frame->sstatus = (1UL << 5) | (1UL << 8); /*interrupt enabled + set supervisor mode */
+	worker_trap_frame->x[2] = (unsigned long)th_stack_top;
+	worker_trap_frame->x[8] = (unsigned long)&worker;
+
+	uintptr_t user_code = (uintptr_t)page_alloc();
+
+	if (!user_code)
+	{
+		uart_put("error: page_alloc failed\n");
+		while(1);
+	}
+	
+	((uint32_t *)user_code)[0] = 0xff010113;
+	((uint32_t *)user_code)[1] = 0x00113423;
+	((uint32_t *)user_code)[2] = 0x0000006f;
+
+	ret = (long)map_page(root, 0x00500000, user_code, PTE_R | PTE_X | PTE_U | PTE_A);
+	
+	if (ret)
+	{
+		map_error_printf(ret);
+		while (1);
+	}
+
+	vm_flush_tlb();
+	__asm__ volatile ("fence.i" ::: "memory");
+
+	uintptr_t user_stack = (uintptr_t)page_alloc();
+
+	if (!user_stack)
+	{
+		uart_put("error: page_alloc failed\n");
+		while(1);
+	}
+
+	*(((uint64_t *)user_stack) + (0xff8 / sizeof(uint64_t))) = 0x123;
+
+	ret = (long)map_page(root, 0x00600000, user_stack, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+	
+	if (ret)
+	{
+		map_error_printf(ret);
+		while (1);
+	}
+
+	vm_flush_tlb();
+
+	uintptr_t kernel_page_for_user_stack = (uintptr_t)page_alloc(); /* user mode cannot modify its trap frame, so keep it in supervisor allocated memory */
+
+	if (!kernel_page_for_user_stack)
+	{
+		uart_put("error: page_alloc failed\n");
+		while(1);
+	}
+
+	user_trap_frame = (trap_frame_t *)((kernel_page_for_user_stack + PAGE_SIZE) - sizeof(trap_frame_t)); 
+	user_trap_frame->sstatus = (1UL << 5); /* interrupt enabled */
+	user_trap_frame->x[2] = (unsigned long)0x00601000;
+	user_trap_frame->sepc = 0x00500000;
+
 	unsigned long deadline = timer_now() + 10000000UL;
 	ret = timer_set(deadline);
 	if (ret != 0)
@@ -710,9 +852,22 @@ void kernel_main(unsigned long hart_id, const void *device_tree)
 	}
 	timer_enable(); // only call it here, after the handler sret does reset the registers
 	uart_put("timer is armed\n");
+
+#if COOPERATIVE_DEMO
+	do
+	{
+		context_switch(&main_ctx, &worker_ctx);
+		uart_put("main resumed\n");
+	}
+	while (1);
+#else
 	while (1)
 	{
-		__asm__ volatile ("wfi");
+		uart_put("user_stack + 0xff8 read from S-mode ");
+		uart_puthex(*(((uint64_t *)user_stack) + (0xff8 / sizeof(uint64_t))));
+		uart_putc('\n');
+		__asm__ volatile ("wfi");	
 	}
+#endif /* COOPERATIVE_DEMO */
 }
 
